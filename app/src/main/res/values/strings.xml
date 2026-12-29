@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Call Recorder</string>
+    <string name="accessibility_service_description">Records audio during phone calls.</string>
+</resources>
