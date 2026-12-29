@@ -1,6 +1,6 @@
 # Call Recorder
 
-Only tested on my S20FE.
+Only tested on a S20FE.
 
 ## Features
 - Records regular phone calls automatically
