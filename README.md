@@ -1,6 +1,6 @@
 # Call Recorder
 
-Only tested on an S20FE.
+Couldn't trust other apps. So I made my own.
 
 ## Features
 - Records regular phone calls automatically
@@ -14,6 +14,7 @@ Only tested on an S20FE.
 3. Turn on **Call Recorder Service** under Accessibility.
 
 ## Limitations
+- Only tested on an S20FE.
 - Audio quality depends on the device and Android version.
 - Whatsapp or any other apps calls are not recorded.
 - Google play banned using accessibility service to record calls so can't publish it there.
