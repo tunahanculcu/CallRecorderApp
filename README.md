@@ -3,7 +3,7 @@
 Couldn't trust other apps. So I made my own.
 
 ## Features
-- Records regular phone calls automatically
+- Records regular phone calls and VoIP calls such as WhatsApp and Discord, automatically
 - Shows contact name, photo, call direction and SIM
 - Groups recordings by date
 - Play, share and delete recordings
@@ -16,7 +16,6 @@ Couldn't trust other apps. So I made my own.
 ## Limitations
 - Only tested on an S20FE.
 - Audio quality depends on the device and Android version.
-- Whatsapp or any other apps calls are not recorded.
 - Google play banned using accessibility service to record calls so can't publish it there.
 
 ## Legal
