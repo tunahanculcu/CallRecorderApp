@@ -9,21 +9,36 @@ import android.util.Log;
 import android.view.accessibility.AccessibilityEvent;
 
 import java.io.File;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
+import java.util.Map;
 
 public class CallRecorderService extends AccessibilityService {
 
     private static final String TAG = "CallRecorderService";
     private final Handler handler = new Handler(Looper.getMainLooper());
     private MediaRecorder recorder;
+    private String lastApp = "Internet call";
+
+    private final Map<String, String> apps = Map.of(
+            "com.whatsapp", "WhatsApp",
+            "com.whatsapp.w4b", "WhatsApp Business",
+            "com.discord", "Discord",
+            "org.telegram.messenger", "Telegram",
+            "org.thoughtcrime.securesms", "Signal",
+            "com.facebook.orca", "Messenger",
+            "com.google.android.apps.tachyon", "Meet");
 
     private final Runnable checkCall = new Runnable() {
         @Override
         public void run() {
-            AudioManager audio = (AudioManager) getSystemService(AUDIO_SERVICE);
-            boolean inCall = audio.getMode() == AudioManager.MODE_IN_CALL;
+            int mode = ((AudioManager) getSystemService(AUDIO_SERVICE)).getMode();
+            boolean phone = mode == AudioManager.MODE_IN_CALL;
+            boolean voip = mode == AudioManager.MODE_IN_COMMUNICATION;
 
-            if (inCall && recorder == null) startRecording();
-            else if (!inCall && recorder != null) stopRecording();
+            if ((phone || voip) && recorder == null) startRecording(voip);
+            else if (!phone && !voip && recorder != null) stopRecording();
 
             handler.postDelayed(this, 1000);
         }
@@ -36,7 +51,10 @@ public class CallRecorderService extends AccessibilityService {
     }
 
     @Override
-    public void onAccessibilityEvent(AccessibilityEvent event) { }
+    public void onAccessibilityEvent(AccessibilityEvent event) {
+        CharSequence pkg = event.getPackageName();
+        if (pkg != null && apps.containsKey(pkg.toString())) lastApp = apps.get(pkg.toString());
+    }
 
     @Override
     public void onInterrupt() { }
@@ -48,9 +66,12 @@ public class CallRecorderService extends AccessibilityService {
         super.onDestroy();
     }
 
-    private void startRecording() {
-        File file = new File(getExternalFilesDir(null),
-                "call_" + System.currentTimeMillis() + ".m4a");
+    private void startRecording(boolean voip) {
+        String name = voip
+                ? new SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(new Date())
+                + "-voip-" + lastApp
+                : "call_" + System.currentTimeMillis();
+        File file = new File(getExternalFilesDir(null), name + ".m4a");
         MediaRecorder r = new MediaRecorder();
         try {
             r.setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION);
@@ -60,7 +81,6 @@ public class CallRecorderService extends AccessibilityService {
             r.prepare();
             r.start();
             recorder = r;
-            Log.d(TAG, "Recording to " + file);
         } catch (Exception e) {
             Log.e(TAG, "Could not start recording", e);
             r.release();

@@ -25,32 +25,96 @@ import androidx.core.content.FileProvider
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.*
+import android.animation.ValueAnimator
+import android.view.View
 
 class MainActivity : Activity() {
     private data class Call(val number: String, val date: Long, val seconds: Long,
                             val type: Int, val account: String)
 
-    private val bg = Color.parseColor("#0F1115")
-    private val card = Color.parseColor("#1A1E26")
-    private val accent = Color.parseColor("#4F8CFF")
-    private val muted = Color.parseColor("#9AA3B2")
-    private val needed = arrayOf(RECORD_AUDIO, READ_CALL_LOG, READ_CONTACTS, READ_PHONE_STATE)
+    private var dark = true
+    private var bg = 0
+    private var card = 0
+    private var muted = 0
 
+    private var textColor = 0
+
+    private var highlight = 0
+
+    private var barColor = 0
+
+    private var green = 0
+    private val accent = Color.parseColor("#4F8CFF")
+    private val needed = arrayOf(RECORD_AUDIO, READ_CALL_LOG, READ_CONTACTS, READ_PHONE_STATE)
     private lateinit var content: LinearLayout
     private var player: MediaPlayer? = null
     private var playing: File? = null
+    private val selected = mutableSetOf<File>()
+    private lateinit var bar: LinearLayout
+    private lateinit var barTitle: TextView
+    private val cards = mutableMapOf<File, View>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         actionBar?.hide()
+        buildScreen()
+        requestPermissions(needed, 1)
+    }
+
+    private fun buildScreen() {
+        val systemDark = resources.configuration.uiMode and
+                android.content.res.Configuration.UI_MODE_NIGHT_MASK ==
+                android.content.res.Configuration.UI_MODE_NIGHT_YES
+        dark = getPreferences(MODE_PRIVATE).getBoolean("dark", systemDark)
+
+        fun pick(night: String, day: String) = Color.parseColor(if (dark) night else day)
+
+        bg = pick("#0F1115", "#F3F5F9")
+        card = pick("#1A1E26", "#FFFFFF")
+        muted = pick("#9AA3B2", "#5F6B7A")
+        textColor = pick("#FFFFFF", "#141821")
+        highlight = pick("#2B4470", "#D6E4FF")
+        barColor = pick("#252B36", "#FFFFFF")
+        green = pick("#3DD68C", "#14804A")
         content = column().apply { setPadding(dp(16), dp(24), dp(16), dp(24)) }
-        setContentView(ScrollView(this).apply {
+        barTitle = label("", 17f, textColor, true)
+
+        val header = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(barTitle, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(label("Cancel", 15f, muted, true).apply {
+                setPadding(dp(16), dp(8), dp(4), dp(8))
+                setOnClickListener { selected.clear(); updateSelection() }
+            })
+        }
+        val buttons = LinearLayout(this).apply {
+            addView(pill("Share", accent) { shareSelected() },
+                LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(10) })
+            addView(pill("Delete", Color.parseColor("#E5484D")) { deleteSelected() },
+                LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        bar = column().apply {
+            background = shape(barColor)
+            setPadding(dp(18), dp(12), dp(18), dp(18))
+            visibility = View.GONE
+            addView(header)
+            addView(buttons, spaced(10))
+        }
+        setContentView(column().apply {
             setBackgroundColor(bg)
             fitsSystemWindows = true
-            addView(content)
+            addView(ScrollView(this@MainActivity).apply { addView(content) },
+                LinearLayout.LayoutParams(-1, 0, 1f))
+            addView(bar, spaced(0).apply { setMargins(dp(12), dp(8), dp(12), dp(12)) })
         })
         window.decorView.setBackgroundColor(bg)
-        requestPermissions(needed, 1)
+
+        if (Build.VERSION.SDK_INT >= 30) {
+            val light = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                    android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            window.insetsController?.setSystemBarsAppearance(if (dark) 0 else light, light)
+        }
+
     }
 
     override fun onResume() { super.onResume(); render() }
@@ -60,8 +124,20 @@ class MainActivity : Activity() {
     private fun has(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
 
     private fun render() {
+
+        selected.retainAll { it.exists() }
+        cards.clear()
         content.removeAllViews()
-        content.addView(label("Call Recorder", 30f, Color.WHITE, true))
+
+        val title = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        title.addView(label("Call Recorder", 30f, textColor, true),
+            LinearLayout.LayoutParams(0, -2, 1f))
+        title.addView(label(if (dark) "☀ Light" else "☾ Dark", 14f, accent, true).apply {
+            setPadding(dp(12), dp(10), dp(4), dp(10))
+            setOnClickListener { switchTheme() }
+        })
+
+        content.addView(title)
 
         val service = ComponentName(this, CallRecorderService::class.java)
         val on = (Settings.Secure.getString(contentResolver,
@@ -76,7 +152,7 @@ class MainActivity : Activity() {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         })
         if (on && has(RECORD_AUDIO)) content.addView(label("●  Ready to record", 14f,
-            Color.parseColor("#3DD68C")))
+            green))
 
         val calls = loadCalls()
         val files = getExternalFilesDir(null)?.listFiles { f -> f.extension == "m4a" }
@@ -91,25 +167,29 @@ class MainActivity : Activity() {
                 content.addView(label(day, 14f, accent, true), spaced(22))
             }
             val t = started(file)
-            val call = calls.filter { t >= it.date - 5000 && t <= it.date + it.seconds * 1000 + 120000 }
+            val call = if ("-voip-" in file.name) null else calls.filter { t >= it.date - 5000 && t <= it.date + it.seconds * 1000 + 120000 }
                 .minByOrNull { Math.abs(t - it.date) }
             content.addView(row(rename(file, call), call), spaced(10))
         }
+        updateSelection()
     }
 
     private fun row(file: File, call: Call?): LinearLayout {
-        val (name, photo) = contact(call?.number.orEmpty())
+        val voip = "-voip-" in file.name
+        val (name, photo) = if (voip) file.nameWithoutExtension.substringAfter("-voip-") to null
+        else contact(call?.number.orEmpty())
         val box = column().apply {
-            background = shape(card)
+            background = shape(if (file in selected) Color.parseColor("#2B4470") else card)
             setPadding(dp(14), dp(14), dp(14), dp(6))
         }
         val top = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
 
         val avatar = FrameLayout(this).apply {
-            background = shape(Color.parseColor("#343B4A"), true)
+            background = shape(Color.parseColor(if (dark) "#343B4A" else "#DCE6FA"), true)
             clipToOutline = true
         }
-        avatar.addView(label(name.take(1).uppercase(), 20f, Color.WHITE, true)
+        avatar.addView(label(name.take(1).uppercase(), 20f,
+            Color.parseColor(if (dark) "#FFFFFF" else "#2457B8"), true)
             .apply { gravity = Gravity.CENTER }, FrameLayout.LayoutParams(-1, -1))
         if (photo != null) avatar.addView(ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
@@ -120,7 +200,7 @@ class MainActivity : Activity() {
         val direction = when (call?.type) {
             Calls.INCOMING_TYPE -> "↙ Incoming"
             Calls.OUTGOING_TYPE -> "↗ Outgoing"
-            else -> "Unknown direction"
+            else -> if (voip) "Internet call" else "Unknown direction"
         }
         val details = listOfNotNull(direction, sim(call?.account),
             SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(started(file))))
@@ -130,17 +210,20 @@ class MainActivity : Activity() {
         top.addView(info, LinearLayout.LayoutParams(0, -2, 1f))
         box.addView(top)
 
-        val actions = LinearLayout(this)
-        fun action(text: String, run: () -> Unit) = actions.addView(
-            label(text, 14f, accent, true).apply {
-                gravity = Gravity.CENTER
-                setPadding(0, dp(12), 0, dp(10))
-                setOnClickListener { run() }
-            }, LinearLayout.LayoutParams(0, -2, 1f))
-        action(if (playing == file) "■ Stop" else "▶\uFE0E Play") { toggle(file) }
-        action("Share") { share(file) }
-        action("Delete") { confirmDelete(file) }
-        box.addView(actions)
+        fun select() {
+            if (!selected.remove(file)) selected.add(file)
+            fade(box, if (file in selected) highlight else card)
+            updateSelection()
+        }
+        box.setOnLongClickListener { select(); true }
+        box.setOnClickListener { if (selected.isNotEmpty()) select() }
+        box.addView(label(if (playing == file) "■ Stop" else "▶\uFE0E Play", 14f, accent, true).apply {
+            tag = "play"
+            gravity = Gravity.CENTER
+            setPadding(0, dp(12), 0, dp(10))
+            setOnClickListener { if (selected.isNotEmpty()) select() else toggle(file) }
+        })
+        cards[file] = box
         return box
     }
 
@@ -200,15 +283,19 @@ class MainActivity : Activity() {
         return if (day == format.format(cal.time)) "Yesterday" else day
     }
 
-    private fun share(file: File) {
-        val uri = FileProvider.getUriForFile(this, "$packageName.files", file)
-        val send = Intent(Intent.ACTION_SEND).apply {
+    private fun shareSelected() {
+        val uris = ArrayList(selected.map {
+            FileProvider.getUriForFile(this, "$packageName.files", it)
+        })
+        val clip = ClipData.newRawUri("", uris[0])
+        uris.drop(1).forEach { clip.addItem(ClipData.Item(it)) }
+        val send = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
             type = "audio/mp4"
-            putExtra(Intent.EXTRA_STREAM, uri)
-            clipData = ClipData.newRawUri("", uri)
+            putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+            clipData = clip
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        startActivity(Intent.createChooser(send, "Share recording"))
+        startActivity(Intent.createChooser(send, "Share recordings"))
     }
 
     private fun toggle(file: File) {
@@ -230,9 +317,14 @@ class MainActivity : Activity() {
 
     private fun stopPlayback() { player?.release(); player = null; playing = null }
 
-    private fun confirmDelete(file: File) {
-        AlertDialog.Builder(this).setMessage("Delete this recording?")
-            .setPositiveButton("Delete") { _, _ -> stopPlayback(); file.delete(); render() }
+    private fun deleteSelected() {
+        AlertDialog.Builder(this).setMessage("Delete ${selected.size} recording(s)?")
+            .setPositiveButton("Delete") { _, _ ->
+                stopPlayback()
+                selected.forEach { it.delete() }
+                selected.clear()
+                render()
+            }
             .setNegativeButton("Cancel", null).show()
     }
 
@@ -264,4 +356,62 @@ class MainActivity : Activity() {
             setTextColor(color)
             if (bold) typeface = Typeface.DEFAULT_BOLD
         }
+    private fun fade(view: View, to: Int) {
+        val drawable = view.background as GradientDrawable
+        ValueAnimator.ofArgb(drawable.color?.defaultColor ?: card, to).apply {
+            duration = 250
+            addUpdateListener { drawable.setColor(it.animatedValue as Int) }
+            start()
+        }
+    }
+
+    private fun updateSelection() {
+        val selecting = selected.isNotEmpty()
+        cards.forEach { (file, view) ->
+            if (file !in selected) fade(view, card)
+            view.findViewWithTag<View>("play").alpha = if (selecting) 0.3f else 1f
+        }
+        bar.animate().cancel()
+        if (selecting) {
+            barTitle.text = "${selected.size} selected"
+            if (bar.visibility != View.VISIBLE) {
+                bar.alpha = 0f
+                bar.translationY = dp(80).toFloat()
+                bar.visibility = View.VISIBLE
+            }
+            bar.animate().alpha(1f).translationY(0f).setDuration(220).start()
+        } else if (bar.visibility == View.VISIBLE) {
+            bar.animate().alpha(0f).translationY(dp(80).toFloat()).setDuration(180)
+                .withEndAction { bar.visibility = View.GONE }.start()
+        }
+    }
+
+    private fun pill(text: String, color: Int, run: () -> Unit) =
+        label(text, 15f, Color.WHITE, true).apply {
+            gravity = Gravity.CENTER
+            background = shape(color)
+            setPadding(0, dp(14), 0, dp(14))
+            setOnClickListener { run() }
+        }
+
+    private fun switchTheme() {
+        val root = window.decorView as android.view.ViewGroup
+        val shot = android.graphics.Bitmap.createBitmap(
+            root.width, root.height, android.graphics.Bitmap.Config.ARGB_8888)
+        root.draw(android.graphics.Canvas(shot))
+
+        val overlay = ImageView(this).apply {
+            setImageBitmap(shot)
+            isClickable = true
+        }
+        root.addView(overlay, android.view.ViewGroup.LayoutParams(-1, -1))
+
+        getPreferences(MODE_PRIVATE).edit().putBoolean("dark", !dark).apply()
+        selected.clear()
+        buildScreen()
+        render()
+
+        overlay.animate().alpha(0f).setDuration(400)
+            .withEndAction { root.removeView(overlay) }.start()
+    }
 }
