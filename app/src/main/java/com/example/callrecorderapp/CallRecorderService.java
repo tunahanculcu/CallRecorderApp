@@ -1,10 +1,12 @@
 package com.example.callrecorderapp;
 
 import android.accessibilityservice.AccessibilityService;
+import android.database.Cursor;
 import android.media.AudioManager;
 import android.media.MediaRecorder;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.CallLog;
 import android.util.Log;
 import android.view.accessibility.AccessibilityEvent;
 
@@ -20,6 +22,12 @@ public class CallRecorderService extends AccessibilityService {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private MediaRecorder recorder;
     private String lastApp = "Internet call";
+
+    // Details of the recording in progress
+    private File current;
+    private long startedAt;
+    private boolean currentVoip;
+    private String caller;
 
     private final Map<String, String> apps = Map.of(
             "com.whatsapp", "WhatsApp",
@@ -39,6 +47,11 @@ public class CallRecorderService extends AccessibilityService {
 
             if ((phone || voip) && recorder == null) startRecording(voip);
             else if (!phone && !voip && recorder != null) stopRecording();
+
+            // The call notification can appear a few seconds late, so keep looking
+            if (recorder != null && currentVoip && caller == null) {
+                caller = CallNotifications.findCaller(apps);
+            }
 
             handler.postDelayed(this, 1000);
         }
@@ -67,11 +80,14 @@ public class CallRecorderService extends AccessibilityService {
     }
 
     private void startRecording(boolean voip) {
+        startedAt = System.currentTimeMillis();
+        currentVoip = voip;
+        caller = null;
+        // Phone calls stay ".pending" (hidden from the app) until the number is checked
         String name = voip
-                ? new SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(new Date())
-                + "-voip-" + lastApp
-                : "call_" + System.currentTimeMillis();
-        File file = new File(getExternalFilesDir(null), name + ".m4a");
+                ? stamp(startedAt) + "-voip-" + lastApp + ".m4a"
+                : "call_" + startedAt + ".pending";
+        File file = new File(getExternalFilesDir(null), name);
         MediaRecorder r = new MediaRecorder();
         try {
             r.setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION);
@@ -81,6 +97,7 @@ public class CallRecorderService extends AccessibilityService {
             r.prepare();
             r.start();
             recorder = r;
+            current = file;
         } catch (Exception e) {
             Log.e(TAG, "Could not start recording", e);
             r.release();
@@ -97,5 +114,49 @@ public class CallRecorderService extends AccessibilityService {
             recorder.release();
             recorder = null;
         }
+
+        File file = current;
+        if (currentVoip) {
+            // caller looks like "Name (App)"
+            String person = caller == null ? null : caller.substring(0, caller.lastIndexOf(" ("));
+            if (person != null && Exceptions.INSTANCE.contains(this, person)) {
+                file.delete();
+            } else if (caller != null) {
+                String safe = caller.replaceAll("[\\\\/:*?\"<>|]", "_");
+                if (safe.length() > 60) safe = safe.substring(0, 60);
+                file.renameTo(new File(file.getParentFile(),
+                        stamp(startedAt) + "-voip-" + safe + ".m4a"));
+            }
+        } else {
+            // Give Android a moment to write the call log
+            long start = startedAt;
+            handler.postDelayed(() -> checkExcluded(file, start, 1), 2000);
+        }
+    }
+
+    private void checkExcluded(File file, long start, int attempt) {
+        String number = null;
+        try (Cursor c = getContentResolver().query(CallLog.Calls.CONTENT_URI,
+                new String[]{CallLog.Calls.NUMBER},
+                CallLog.Calls.DATE + " BETWEEN ? AND ?",
+                new String[]{String.valueOf(start - 120000), String.valueOf(start + 5000)},
+                CallLog.Calls.DATE + " DESC")) {
+            if (c != null && c.moveToFirst()) number = c.getString(0);
+        } catch (SecurityException e) {
+            Log.e(TAG, "No call log permission", e);
+        }
+
+        if (number == null && attempt < 5) {
+            handler.postDelayed(() -> checkExcluded(file, start, attempt + 1), 2000);
+        } else if (number != null && Exceptions.INSTANCE.contains(this, number)) {
+            file.delete();
+        } else {
+            file.renameTo(new File(file.getParentFile(),
+                    file.getName().replace(".pending", ".m4a")));
+        }
+    }
+
+    private String stamp(long time) {
+        return new SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(new Date(time));
     }
 }

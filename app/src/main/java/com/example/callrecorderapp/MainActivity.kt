@@ -47,8 +47,6 @@ class MainActivity : Activity() {
     private val accent = Color.parseColor("#4F8CFF")
     private val needed = arrayOf(RECORD_AUDIO, READ_CALL_LOG, READ_CONTACTS, READ_PHONE_STATE)
     private lateinit var content: LinearLayout
-    private var player: MediaPlayer? = null
-    private var playing: File? = null
     private val selected = mutableSetOf<File>()
     private lateinit var bar: LinearLayout
     private lateinit var barTitle: TextView
@@ -65,7 +63,11 @@ class MainActivity : Activity() {
         val systemDark = resources.configuration.uiMode and
                 android.content.res.Configuration.UI_MODE_NIGHT_MASK ==
                 android.content.res.Configuration.UI_MODE_NIGHT_YES
-        dark = getPreferences(MODE_PRIVATE).getBoolean("dark", systemDark)
+        dark = when (themeMode()) {
+            "light" -> false
+            "dark" -> true
+            else -> systemDark
+        }
 
         fun pick(night: String, day: String) = Color.parseColor(if (dark) night else day)
 
@@ -89,6 +91,8 @@ class MainActivity : Activity() {
         }
         val buttons = LinearLayout(this).apply {
             addView(pill("Share", accent) { shareSelected() },
+                LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(10) })
+            addView(pill("Exclude", Color.parseColor("#6B7280")) { excludeSelected() },
                 LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(10) })
             addView(pill("Delete", Color.parseColor("#E5484D")) { deleteSelected() },
                 LinearLayout.LayoutParams(0, -2, 1f))
@@ -118,7 +122,7 @@ class MainActivity : Activity() {
     }
 
     override fun onResume() { super.onResume(); render() }
-    override fun onPause() { super.onPause(); stopPlayback() }
+    override fun onPause() { super.onPause(); PlayerView.stop() }
     override fun onRequestPermissionsResult(c: Int, p: Array<out String>, r: IntArray) = render()
 
     private fun has(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
@@ -132,7 +136,7 @@ class MainActivity : Activity() {
         val title = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         title.addView(label("Call Recorder", 30f, textColor, true),
             LinearLayout.LayoutParams(0, -2, 1f))
-        title.addView(label(if (dark) "☀ Light" else "☾ Dark", 14f, accent, true).apply {
+        title.addView(label(when (themeMode()) { "light" -> "☀ Light"; "dark" -> "☾ Dark"; else -> "◐ Auto" }, 14f, accent, true).apply {
             setPadding(dp(12), dp(10), dp(4), dp(10))
             setOnClickListener { switchTheme() }
         })
@@ -153,6 +157,15 @@ class MainActivity : Activity() {
         })
         if (on && has(RECORD_AUDIO)) content.addView(label("●  Ready to record", 14f,
             green))
+        if (packageName !in androidx.core.app.NotificationManagerCompat.getEnabledListenerPackages(this))
+            content.addView(button("Allow notification access (for caller names)") {
+                startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            })
+
+        content.addView(label("Excluded numbers (${Exceptions.all(this).size})  ›", 14f, accent, true).apply {
+            setPadding(0, dp(12), 0, dp(4))
+            setOnClickListener { showExceptions() }
+        })
 
         val calls = loadCalls()
         val files = getExternalFilesDir(null)?.listFiles { f -> f.extension == "m4a" }
@@ -176,10 +189,14 @@ class MainActivity : Activity() {
 
     private fun row(file: File, call: Call?): LinearLayout {
         val voip = "-voip-" in file.name
-        val (name, photo) = if (voip) file.nameWithoutExtension.substringAfter("-voip-") to null
+        val (name, photo) = if (voip) {
+            val n = file.nameWithoutExtension.substringAfter("-voip-")
+            n to contactPhoto(n.substringBeforeLast(" ("))
+        }
         else contact(call?.number.orEmpty())
+
         val box = column().apply {
-            background = shape(if (file in selected) Color.parseColor("#2B4470") else card)
+            background = shape(if (file in selected) highlight else card)
             setPadding(dp(14), dp(14), dp(14), dp(6))
         }
         val top = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
@@ -205,7 +222,7 @@ class MainActivity : Activity() {
         val details = listOfNotNull(direction, sim(call?.account),
             SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(started(file))))
         val info = column().apply { setPadding(dp(12), 0, 0, 0) }
-        info.addView(label(name, 16f, Color.WHITE, true))
+        info.addView(label(name, 16f, textColor, true))
         info.addView(label(details.joinToString("  •  "), 13f, muted))
         top.addView(info, LinearLayout.LayoutParams(0, -2, 1f))
         box.addView(top)
@@ -217,12 +234,9 @@ class MainActivity : Activity() {
         }
         box.setOnLongClickListener { select(); true }
         box.setOnClickListener { if (selected.isNotEmpty()) select() }
-        box.addView(label(if (playing == file) "■ Stop" else "▶\uFE0E Play", 14f, accent, true).apply {
-            tag = "play"
-            gravity = Gravity.CENTER
-            setPadding(0, dp(12), 0, dp(10))
-            setOnClickListener { if (selected.isNotEmpty()) select() else toggle(file) }
-        })
+        box.addView(PlayerView(this, file, accent, muted) {
+            if (selected.isNotEmpty()) { select(); true } else false
+        }.apply { tag = "play" })
         cards[file] = box
         return box
     }
@@ -298,29 +312,11 @@ class MainActivity : Activity() {
         startActivity(Intent.createChooser(send, "Share recordings"))
     }
 
-    private fun toggle(file: File) {
-        val stop = playing == file
-        stopPlayback()
-        if (!stop) try {
-            player = MediaPlayer().apply {
-                setDataSource(file.absolutePath)
-                setOnCompletionListener { stopPlayback(); render() }
-                prepare()
-                start()
-            }
-            playing = file
-        } catch (e: Exception) {
-            Toast.makeText(this, "Can't play this file", Toast.LENGTH_SHORT).show()
-        }
-        render()
-    }
-
-    private fun stopPlayback() { player?.release(); player = null; playing = null }
 
     private fun deleteSelected() {
         AlertDialog.Builder(this).setMessage("Delete ${selected.size} recording(s)?")
             .setPositiveButton("Delete") { _, _ ->
-                stopPlayback()
+                PlayerView.stop()
                 selected.forEach { it.delete() }
                 selected.clear()
                 render()
@@ -406,7 +402,12 @@ class MainActivity : Activity() {
         }
         root.addView(overlay, android.view.ViewGroup.LayoutParams(-1, -1))
 
-        getPreferences(MODE_PRIVATE).edit().putBoolean("dark", !dark).apply()
+        val next = when (themeMode()) {
+            "auto" -> "light"
+            "light" -> "dark"
+            else -> "auto"
+        }
+        getPreferences(MODE_PRIVATE).edit().putString("theme", next).apply()
         selected.clear()
         buildScreen()
         render()
@@ -414,4 +415,64 @@ class MainActivity : Activity() {
         overlay.animate().alpha(0f).setDuration(400)
             .withEndAction { root.removeView(overlay) }.start()
     }
+
+    private fun excludeSelected() {
+        val people = selected.mapNotNull { file ->
+            val n = file.nameWithoutExtension
+            when {
+                "-voip-" in n -> n.substringAfter("-voip-")
+                    .takeIf { " (" in it }?.substringBeforeLast(" (")
+                n.startsWith("call_") -> null
+                else -> n.drop(20).takeIf { it.isNotEmpty() && it != "Unknown caller" }
+            }
+        }.toSet()
+        people.forEach { Exceptions.add(this, it) }
+        
+        val word = if (people.size == 1) "person" else "people"
+        Toast.makeText(this, "Excluded ${people.size} $word", Toast.LENGTH_SHORT).show()
+        selected.clear()
+
+        render()
+    }
+
+    private fun showExceptions() {
+        val numbers = Exceptions.all(this).sorted()
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(if (numbers.isEmpty()) "No excluded numbers" else "Tap a number to remove it")
+            .setPositiveButton("Add number") { _, _ -> addException() }
+            .setNegativeButton("Close", null)
+        if (numbers.isNotEmpty()) dialog.setItems(numbers.toTypedArray()) { _, i ->
+            Exceptions.remove(this, numbers[i])
+            render()
+            showExceptions()
+        }
+        dialog.setNeutralButton("Add contacts") { _, _ -> chooseContacts(this) { render(); showExceptions() } }
+        dialog.show()
+    }
+
+    private fun contactPhoto(name: String): String? {
+        if (!has(READ_CONTACTS)) return null
+        if (name.none { it.isLetter() }) return contact(name).second
+        val c = android.provider.ContactsContract.Contacts.CONTENT_URI
+        contentResolver.query(c, arrayOf("photo_thumb_uri"), "display_name = ?", arrayOf(name), null)
+            ?.use { if (it.moveToFirst()) return it.getString(0) }
+        return null
+    }
+
+    private fun addException() {
+        val input = EditText(this).apply {
+            inputType = android.text.InputType.TYPE_CLASS_PHONE
+            hint = "Phone number"
+        }
+        AlertDialog.Builder(this).setTitle("Don't record this number").setView(input)
+            .setPositiveButton("Add") { _, _ ->
+                Exceptions.add(this, input.text.toString())
+                render()
+                showExceptions()
+            }
+            .setNegativeButton("Cancel", null).show()
+    }
+
+    private fun themeMode() =
+        getPreferences(MODE_PRIVATE).getString("theme", "auto") ?: "auto"
 }
